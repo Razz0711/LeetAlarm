@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "AlarmSettings": {
+      "title": "AlarmSettings",
+      "description": "A user's synced LeetAlarm configuration and schedule.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Public LeetCode username.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]*$"
+        },
+        "slug": {
+          "type": "string",
+          "description": "Target LeetCode problem slug.",
+          "maxLength": 128,
+          "pattern": "^[a-z0-9-]*$"
+        },
+        "problemMode": {
+          "type": "string",
+          "description": "Active problem selection mode.",
+          "enum": ["single", "daily", "queue"]
+        },
+        "hour": {
+          "type": "integer",
+          "description": "Alarm hour in 24-hour time (0-23)."
+        },
+        "minute": {
+          "type": "integer",
+          "description": "Alarm minute (0-59)."
+        },
+        "days": {
+          "type": "array",
+          "description": "Selected repeat days (0=Sun..6=Sat), max 7 entries."
+        },
+        "armed": {
+          "type": "boolean",
+          "description": "Whether the daily alarm is armed."
+        },
+        "strictMode": {
+          "type": "boolean",
+          "description": "Whether the 3-second emergency hold stop is hidden."
+        },
+        "keepAwake": {
+          "type": "boolean",
+          "description": "Whether to request Screen Wake Lock while armed."
+        },
+        "soundId": {
+          "type": "string",
+          "description": "Selected Web Audio alarm tone.",
+          "enum": ["pulse", "escalate", "square", "radar"]
+        },
+        "volume": {
+          "type": "number",
+          "description": "Alarm volume from 0.0 to 1.0."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "username",
+        "slug",
+        "problemMode",
+        "hour",
+        "minute",
+        "days",
+        "armed",
+        "strictMode",
+        "keepAwake",
+        "soundId",
+        "volume",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QueueItem": {
+      "title": "QueueItem",
+      "description": "A single LeetCode problem in a user's rotating alarm queue.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "solved": {
+          "type": "boolean"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "slug", "title", "solved", "position", "createdAt", "updatedAt"]
+    },
+    "DisarmLog": {
+      "title": "DisarmLog",
+      "description": "Append-only record of a completed alarm event.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "startedAt": {
+          "type": "integer"
+        },
+        "endedAt": {
+          "type": "integer"
+        },
+        "durationSec": {
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["solved", "override", "offline-unlock"]
+        },
+        "isTest": {
+          "type": "boolean"
+        },
+        "lang": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "slug",
+        "title",
+        "username",
+        "startedAt",
+        "endedAt",
+        "durationSec",
+        "outcome",
+        "isTest",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/alarmSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AlarmSettings" },
+      "description": "Per-user synced alarm settings document (doc ID: current)."
+    },
+    "/users/{userId}/queueItems/{itemId}": {
+      "schema": { "$ref": "#/entities/QueueItem" },
+      "description": "Per-user rotating problem queue items."
+    },
+    "/users/{userId}/disarmLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DisarmLog" },
+      "description": "Per-user append-only history of completed alarms."
+    }
+  }
+}

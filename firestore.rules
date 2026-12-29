@@ -1,0 +1,185 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidAlarmSettings(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string
+        && data.username.size() <= 64
+        && data.username.matches('^[a-zA-Z0-9_-]*$')
+        && data.slug is string
+        && data.slug.size() <= 128
+        && data.slug.matches('^[a-z0-9-]*$')
+        && data.problemMode is string
+        && data.problemMode in ['single', 'daily', 'queue']
+        && data.hour is int
+        && data.hour >= 0
+        && data.hour <= 23
+        && data.minute is int
+        && data.minute >= 0
+        && data.minute <= 59
+        && data.days is list
+        && data.days.size() <= 7
+        && (data.days.size() == 0 || (data.days[0] is int && data.days[0] >= 0 && data.days[0] <= 6))
+        && data.armed is bool
+        && data.strictMode is bool
+        && data.keepAwake is bool
+        && data.soundId is string
+        && data.soundId in ['pulse', 'escalate', 'square', 'radar']
+        && (data.volume is int || data.volume is float)
+        && data.volume >= 0
+        && data.volume <= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQueueItem(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.slug is string
+        && data.slug.size() >= 1
+        && data.slug.size() <= 128
+        && data.slug.matches('^[a-z0-9-]+$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.solved is bool
+        && data.position is int
+        && data.position >= 0
+        && data.position <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDisarmLog(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.slug is string
+        && data.slug.size() >= 1
+        && data.slug.size() <= 128
+        && data.slug.matches('^[a-z0-9-]+$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.username is string
+        && data.username.size() >= 1
+        && data.username.size() <= 64
+        && data.username.matches('^[a-zA-Z0-9_-]+$')
+        && data.startedAt is int
+        && data.startedAt >= 0
+        && data.endedAt is int
+        && data.endedAt >= data.startedAt
+        && data.durationSec is int
+        && data.durationSec >= 0
+        && data.durationSec <= 86400
+        && data.outcome is string
+        && data.outcome in ['solved', 'override', 'offline-unlock']
+        && data.isTest is bool
+        && (!('lang' in data) || data.lang == null || (data.lang is string && data.lang.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId}/alarmSettings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(userId) && settingId == 'current';
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'current'
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['ownerId', 'username', 'slug', 'problemMode', 'hour', 'minute', 'days', 'armed', 'strictMode', 'keepAwake', 'soundId', 'volume', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'username', 'slug', 'problemMode', 'hour', 'minute', 'days', 'armed', 'strictMode', 'keepAwake', 'soundId', 'volume', 'createdAt', 'updatedAt'])
+        && isValidAlarmSettings(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && settingId == 'current'
+        && request.auth.uid == userId
+        && isValidAlarmSettings(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'slug', 'problemMode', 'hour', 'minute', 'days', 'armed', 'strictMode', 'keepAwake', 'soundId', 'volume', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && settingId == 'current' && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/queueItems/{itemId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(itemId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['ownerId', 'slug', 'title', 'solved', 'position', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'slug', 'title', 'solved', 'position', 'createdAt', 'updatedAt'])
+        && isValidQueueItem(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(itemId)
+        && request.auth.uid == userId
+        && isValidQueueItem(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['slug', 'title', 'solved', 'position', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(itemId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/disarmLogs/{logId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(logId)
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['ownerId', 'slug', 'title', 'username', 'startedAt', 'endedAt', 'durationSec', 'outcome', 'isTest', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'slug', 'title', 'username', 'startedAt', 'endedAt', 'durationSec', 'outcome', 'isTest', 'lang', 'createdAt'])
+        && isValidDisarmLog(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(logId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "LeetAlarm",
+  "description": "A wake-up alarm that keeps ringing until your LeetCode submission is accepted, plus a patched version of your Android Kotlin project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
