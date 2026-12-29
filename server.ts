@@ -3,7 +3,9 @@ import type { NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import JSZip from 'jszip';
 import 'dotenv/config';
+import { ANDROID_FILES } from './src/data/androidProject.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const LEETCODE_GRAPHQL = 'https://leetcode.com/graphql';
@@ -217,6 +219,34 @@ async function createApp() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/android/download', async (_req: Request, res: Response) => {
+    try {
+      const zip = new JSZip();
+      const root = zip.folder('LeetAlarm');
+      if (!root) {
+        res.status(500).json({ error: 'Could not initialize ZIP archive.' });
+        return;
+      }
+      for (const file of ANDROID_FILES) {
+        root.file(file.path, file.fixed);
+      }
+      root.file(
+        'gradle.properties',
+        'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n'
+      );
+      const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="LeetAlarm-Android-Patched.zip"'
+      );
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+    } catch {
+      res.status(500).json({ error: 'Failed to build Android project ZIP.' });
+    }
   });
 
   // Scoped CORS for /api/focus/* so the Chrome extension can post typing heartbeats

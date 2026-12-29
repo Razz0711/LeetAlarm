@@ -29,8 +29,8 @@ export const ANDROID_FIX_NOTES: AndroidFixNote[] = [
     id: 'exact-alarm',
     file: 'Alarm.kt',
     priority: 'Critical',
-    title: 'Separate test vs. daily PendingIntent + exact-alarm guard',
-    detail: 'Uses distinct request codes (101 for tests, 100 for daily) with FLAG_UPDATE_CURRENT and an is_test intent extra so testing never overwrites your daily wake-up time. Also checks canScheduleExactAlarms() first.',
+    title: 'Separate test vs. daily PendingIntent + safe Stop test button',
+    detail: 'Uses distinct request codes (101 for tests, 100 for daily) with FLAG_UPDATE_CURRENT and persists is_test so test alarms show a "Stop test alarm" button (and notification action) while real morning alarms stay strict.',
   },
   {
     id: 'reboot-resume',
@@ -246,6 +246,7 @@ import kotlin.concurrent.thread
 
 const val EXTRA_IS_TEST = "is_test"
 const val ACTION_CHECK_NOW = "com.raj.leetalarm.CHECK_NOW"
+const val ACTION_STOP_TEST = "com.raj.leetalarm.STOP_TEST"
 const val ACTION_OFFLINE_STOP = "com.raj.leetalarm.OFFLINE_STOP"
 const val CHANNEL_ID = "leetalarm_ring_v3"
 const val POLL_INTERVAL_MS = 15_000L
@@ -403,11 +404,13 @@ class AlarmReceiver : BroadcastReceiver() {
             val slug = pickTargetSlug(p)
             p.edit()
                 .putBoolean("ringing", true)
+                .putBoolean("is_test", isTest)
                 .putString("slug", slug)
                 .putLong("since", System.currentTimeMillis() / 1000L)
                 .putInt("failed_checks", 0)
                 .putString("last_error", "")
                 .putString("latest_ac_slug", "")
+                .putLong("latest_ac_ts", 0L)
                 .putLong("last_check_ms", 0L)
                 .commit()
         }
@@ -425,10 +428,16 @@ class AlarmService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+        val p = prefs()
         if (i?.action == ACTION_OFFLINE_STOP) {
-            prefs().edit().putBoolean("ringing", false).apply()
-            stopSelf()
+            stopAndFinish()
             return START_NOT_STICKY
+        }
+        if (i?.action == ACTION_STOP_TEST) {
+            if (p.getBoolean("is_test", false) || !p.getBoolean("ringing", false)) {
+                stopAndFinish()
+                return START_NOT_STICKY
+            }
         }
 
         val nm = getSystemService(NotificationManager::class.java)
@@ -439,20 +448,32 @@ class AlarmService : Service() {
         }
         nm.createNotificationChannel(channel)
 
-        val slug = prefs().getString("slug", "two-sum").orEmpty()
+        val slug = p.getString("slug", "two-sum").orEmpty()
+        val isTest = p.getBoolean("is_test", false)
         val open = PendingIntent.getActivity(
             this, 1, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val note = Notification.Builder(this, CHANNEL_ID)
+        val noteBuilder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Solve to stop alarm")
+            .setContentTitle(if (isTest) "Test alarm — solve or stop" else "Solve to stop alarm")
             .setContentText(slug)
             .setContentIntent(open)
             .setFullScreenIntent(open, true)
             .setCategory(Notification.CATEGORY_ALARM)
             .setOngoing(true)
-            .build()
+
+        if (isTest) {
+            val stopTestPi = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, AlarmService::class.java).setAction(ACTION_STOP_TEST),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            noteBuilder.addAction(Notification.Action.Builder(null, "Stop test", stopTestPi).build())
+        }
+
+        val note = noteBuilder.build()
 
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
@@ -460,8 +481,8 @@ class AlarmService : Service() {
             startForeground(1, note)
         }
 
-        if (!prefs().getBoolean("ringing", false)) {
-            stopSelf()
+        if (!p.getBoolean("ringing", false)) {
+            stopAndFinish()
             return START_NOT_STICKY
         }
         if (!running) {
@@ -493,7 +514,30 @@ class AlarmService : Service() {
         }
     }
 
+    private fun stopAlarmOutputs() {
+        runCatching { vibrator?.cancel() }
+        vibrator = null
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        lock?.let { if (it.isHeld) runCatching { it.release() } }
+        lock = null
+    }
+
+    private fun stopAndFinish() {
+        running = false
+        prefs().edit()
+            .putBoolean("ringing", false)
+            .putBoolean("is_test", false)
+            .commit()
+        stopAlarmOutputs()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { getSystemService(NotificationManager::class.java).cancel(1) }
+        stopSelf()
+    }
+
     private fun ring() {
+        stopAlarmOutputs()
         lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "leetalarm:ring")
             .apply { acquire(3_600_000L) }
@@ -527,7 +571,7 @@ class AlarmService : Service() {
     }
 
     private fun checkOnce(): Boolean {
-        if (checkingNow) return false
+        if (!running || checkingNow) return false
         checkingNow = true
         val p = prefs()
         try {
@@ -535,18 +579,18 @@ class AlarmService : Service() {
             val targetSlug = p.getString("slug", "").orEmpty()
             val since = p.getLong("since", 0L)
             val list = recentAccepted(user)
-            val latest = list.firstOrNull()?.first.orEmpty()
+            val latest = list.firstOrNull()
             val solved = list.any { it.first == targetSlug && it.second >= since }
             p.edit()
                 .putLong("last_check_ms", System.currentTimeMillis())
                 .putInt("failed_checks", 0)
                 .putString("last_error", "")
-                .putString("latest_ac_slug", latest)
+                .putString("latest_ac_slug", latest?.first.orEmpty())
+                .putLong("latest_ac_ts", latest?.second ?: 0L)
                 .apply()
             if (solved) {
                 advanceQueueIfNeeded(p, targetSlug)
-                p.edit().putBoolean("ringing", false).apply()
-                stopSelf()
+                stopAndFinish()
                 return true
             }
         } catch (err: Exception) {
@@ -575,13 +619,9 @@ class AlarmService : Service() {
 
     override fun onDestroy() {
         running = false
-        runCatching { vibrator?.cancel() }
-        vibrator = null
-        runCatching { player?.stop() }
-        player?.release()
-        player = null
-        lock?.let { if (it.isHeld) it.release() }
-        lock = null
+        stopAlarmOutputs()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        super.onDestroy()
     }
 }`,
   },
@@ -677,7 +717,7 @@ import kotlin.random.Random
 
 class MainActivity : Activity() {
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key in setOf("ringing", "last_check_ms", "last_error", "failed_checks", "latest_ac_slug")) {
+        if (key in setOf("ringing", "is_test", "last_check_ms", "last_error", "failed_checks", "latest_ac_slug", "latest_ac_ts")) {
             runOnUiThread { render() }
         }
     }
@@ -692,6 +732,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         prefs().registerOnSharedPreferenceChangeListener(prefListener)
+        if (prefs().getBoolean("ringing", false)) {
+            // Resumes ringing and polling if the app was reopened after force-stop
+            startForegroundService(Intent(this, AlarmService::class.java))
+        }
         render()
     }
 
@@ -736,22 +780,43 @@ class MainActivity : Activity() {
         val p = prefs()
         if (p.getBoolean("ringing", false)) {
             val slug = p.getString("slug", "two-sum").orEmpty()
+            val isTest = p.getBoolean("is_test", false)
+            val sinceSec = p.getLong("since", 0L)
             val lastMs = p.getLong("last_check_ms", 0L)
             val fails = p.getInt("failed_checks", 0)
             val lastErr = p.getString("last_error", "").orEmpty()
             val latestAc = p.getString("latest_ac_slug", "").orEmpty()
+            val latestAcTs = p.getLong("latest_ac_ts", 0L)
+            val fmt = DateFormat.getTimeInstance(DateFormat.MEDIUM)
 
             box.addView(TextView(this).apply {
                 textSize = 24f
-                text = "Solve and submit:\\n$slug"
+                text = if (isTest) "Test alarm:\\nSolve $slug" else "Solve and submit:\\n$slug"
             })
             val statusLines = buildString {
-                append("Checking LeetCode every 15s.")
+                if (isTest) {
+                    append("Test mode — submit an Accepted solution after the start time, or tap Stop test alarm below.")
+                } else {
+                    append("Checking LeetCode every 15s for a new Accepted submission.")
+                }
+                if (sinceSec > 0L) {
+                    append("\\nAlarm started: ")
+                    append(fmt.format(Date(sinceSec * 1000L)))
+                }
                 if (lastMs > 0L) {
                     append("\\nLast check: ")
-                    append(DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(lastMs)))
+                    append(fmt.format(Date(lastMs)))
                 }
-                if (latestAc.isNotEmpty()) append("\\nLatest AC on account: $latestAc")
+                if (latestAc.isNotEmpty()) {
+                    append("\\nLatest AC: $latestAc")
+                    if (latestAcTs > 0L) {
+                        append(" at ")
+                        append(fmt.format(Date(latestAcTs * 1000L)))
+                        if (latestAc == slug && sinceSec > 0L && latestAcTs < sinceSec) {
+                            append(" (before alarm started — submit again)")
+                        }
+                    }
+                }
                 if (lastErr.isNotEmpty()) append("\\nNetwork error ($fails): $lastErr")
             }
             box.addView(TextView(this).apply {
@@ -764,13 +829,22 @@ class MainActivity : Activity() {
             button("Check submission now") {
                 startForegroundService(Intent(this, AlarmService::class.java).setAction(ACTION_CHECK_NOW))
             }
+            if (isTest) {
+                button("Stop test alarm") {
+                    runCatching {
+                        startService(Intent(this, AlarmService::class.java).setAction(ACTION_STOP_TEST))
+                    }.onFailure {
+                        p.edit().putBoolean("ringing", false).putBoolean("is_test", false).commit()
+                        stopService(Intent(this, AlarmService::class.java))
+                    }
+                    toast("Test alarm stopped")
+                }
+            }
             if (fails >= OFFLINE_UNLOCK_THRESHOLD) {
                 button("Offline emergency unlock ($fails failed checks)") {
                     showOfflineUnlockDialog()
                 }
             }
-            // Resumes ringing and polling if the app was reopened after force-stop
-            startForegroundService(Intent(this, AlarmService::class.java))
         } else {
             val nm = getSystemService(NotificationManager::class.java)
             val am = getSystemService(AlarmManager::class.java)
@@ -1047,8 +1121,9 @@ On first launch, tap the permission buttons shown at the top of MainActivity:
 - **Daily challenge**: Automatically pulls LeetCode's daily problem when the alarm rings.
 - **Rotating queue**: Enter comma-separated slugs (e.g. \`two-sum, valid-parentheses, lru-cache\`). Automatically advances after each solved alarm.
 
-## Safety Net
-If LeetCode or Wi-Fi is unreachable for 12 consecutive checks (~3 minutes), an **Offline emergency unlock** button appears with a 3-step math problem so your phone won't lock up forever.
+## Safety Net & Testing
+- **Test alarms**: When you tap **Test in 10 seconds**, a **Stop test alarm** button appears inside the app and on the notification so you can silence tests immediately. Real scheduled morning alarms keep strict verification.
+- **Offline unlock**: If LeetCode or Wi-Fi is unreachable for 12 consecutive checks (~3 minutes), an **Offline emergency unlock** button appears with a 3-step math problem so your phone won't lock up forever.
 `,
   },
 ];

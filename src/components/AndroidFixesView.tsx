@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import JSZip from 'jszip';
 import { Check, Copy, Download, FolderArchive } from 'lucide-react';
 import { ANDROID_FILES, ANDROID_FIX_NOTES } from '../data/androidProject.ts';
 
@@ -7,7 +6,6 @@ export function AndroidFixesView() {
   const [selectedId, setSelectedId] = useState(ANDROID_FILES[0].id);
   const [viewMode, setViewMode] = useState<'fixed' | 'original'>('fixed');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [zipping, setZipping] = useState(false);
 
   const selectedFile = ANDROID_FILES.find((f) => f.id === selectedId) || ANDROID_FILES[0];
   const codeContent = viewMode === 'fixed' ? selectedFile.fixed : selectedFile.original;
@@ -34,29 +32,6 @@ export function AndroidFixesView() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadZip = async () => {
-    setZipping(true);
-    try {
-      const zip = new JSZip();
-      const root = zip.folder('LeetAlarm');
-      if (!root) return;
-      for (const file of ANDROID_FILES) {
-        root.file(file.path, file.fixed);
-      }
-      const blob = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'LeetAlarm-Android-Patched.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } finally {
-      setZipping(false);
-    }
-  };
-
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -70,15 +45,18 @@ export function AndroidFixesView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleDownloadZip()}
-          disabled={zipping}
-          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-[#FF5232] hover:bg-[#FF6447] glow-accent disabled:opacity-60 text-white text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        <a
+          href="/api/android/download"
+          download="LeetAlarm-Android-Patched.zip"
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-[#FF5232] hover:bg-[#FF6447] glow-accent text-white text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <FolderArchive className="w-4 h-4" />
-          {zipping ? 'Building ZIP…' : 'Download full project (.zip)'}
-        </button>
+          Download full project (.zip)
+        </a>
+      </div>
+
+      <div className="glass-panel rounded-2xl px-4 py-3 text-xs text-white/70">
+        Downloads <span className="font-mono text-white">LeetAlarm-Android-Patched.zip</span> (contains <span className="font-mono text-white">settings.gradle.kts</span>, <span className="font-mono text-white">build.gradle.kts</span>, and <span className="font-mono text-white">app/</span> — no <span className="font-mono text-white">package.json</span>). Extract it and open the inner <span className="font-mono text-white">LeetAlarm</span> folder in Android Studio.
       </div>
 
       {/* Interactive File Explorer */}
